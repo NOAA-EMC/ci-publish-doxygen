@@ -1,0 +1,120 @@
+name: docs
+
+on:
+  workflow_call:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'release') && 'develop' || github.sha }}
+          fetch-depth: 0
+
+      - name: Install documentation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y doxygen npm python3-packaging
+
+      - name: Configure documentation
+        run: cmake -S docs -B build/docs -DDOXYGEN_PROJECT_NUMBER=latest
+
+      - name: Build documentation
+        run: cmake --build build/docs --target doc --parallel 2
+
+      - name: Checkout published site
+        if: github.event_name != 'pull_request' && (github.event_name == 'workflow_dispatch' || github.event_name == 'release' || github.ref == 'refs/heads/develop')
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: site
+
+      - name: Checkout documentation tooling
+        if: github.event_name != 'pull_request' && (github.event_name == 'workflow_dispatch' || github.event_name == 'release' || github.ref == 'refs/heads/develop')
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: docs-tooling
+
+      - name: Checkout release
+        if: github.event_name == 'release'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          path: release-source
+
+      - name: Build release documentation
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python3 - "$RELEASE_TAG" <<'PY'
+          import sys
+          from packaging.version import InvalidVersion, Version
+
+          try:
+              Version(sys.argv[1])
+          except InvalidVersion:
+              print(f"Unsupported release tag: {sys.argv[1]}", file=sys.stderr)
+              raise SystemExit(1)
+          PY
+          version=${RELEASE_TAG#v}
+          for existing in "site/ver-$version" "site/v$version" "site/$version" \
+                          "site/previous_versions/ver-$version" "site/previous_versions/v$version" "site/previous_versions/$version"; do
+            if [ -e "$existing" ]; then
+              test -f "$existing/index.html"
+              exit 0
+            fi
+          done
+          cmake -S release-source/docs -B build/release
+          cmake --build build/release --target doc --parallel 2
+          test -f build/release/html/index.html
+          mkdir -p "site/ver-$version"
+          cp -a build/release/html/. "site/ver-$version/"
+
+      - name: Assemble versioned site
+        if: github.event_name != 'pull_request' && (github.event_name == 'workflow_dispatch' || github.event_name == 'release' || github.ref == 'refs/heads/develop')
+        env:
+          REPOSITORY_NAME: ${{ github.event.repository.name }}
+        run: |
+          mkdir -p site/latest
+          rsync -a --delete build/docs/html/ site/latest/
+          python3 docs-tooling/scripts/update-doc-versions.py site
+          printf '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=latest/"><title>%s documentation</title></head><body><p>Continue to the <a href="latest/">latest documentation</a>.</p></body></html>\n' "$REPOSITORY_NAME" > site/index.html
+
+      - name: Save site to gh-pages
+        if: github.event_name != 'pull_request' && (github.event_name == 'workflow_dispatch' || github.event_name == 'release' || github.ref == 'refs/heads/develop')
+        run: |
+          git -C site config user.name "github-actions[bot]"
+          git -C site config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C site add --all
+          if ! git -C site diff --cached --quiet; then
+            git -C site commit -m "Update documentation"
+            git -C site push origin HEAD:gh-pages
+          fi
+
+      - name: Upload Pages artifact
+        if: github.event_name != 'pull_request' && (github.event_name == 'workflow_dispatch' || github.event_name == 'release' || github.ref == 'refs/heads/develop')
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    if: github.event_name != 'pull_request' && (github.event_name == 'workflow_dispatch' || github.event_name == 'release' || github.ref == 'refs/heads/develop')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
