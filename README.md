@@ -46,3 +46,6 @@ Its `docs` directory must support the standalone CMake `doc` target and generate
 HTML in `build/docs/html`. Release tags must identify revisions that support the
 same standalone documentation build and be valid PEP 440 versions, optionally
 prefixed with `v`.
+
+This code is developed with the help of GenAI tools. All repo content has been
+reviewed by NOAA personnel.
